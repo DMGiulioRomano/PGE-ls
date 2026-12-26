@@ -11,6 +11,7 @@ fuzz seminato); che arrivino sotto ogni chiave, con la riga giusta, lo dice
 import pytest
 
 from granular_ls.envelope_guards import (
+    canonical_interp,
     check_envelope_shape,
     check_voice_kwarg,
     factory_reads,
@@ -301,6 +302,12 @@ def test_kwarg_envelope_passa_dai_guard_di_forma():
 def test_factory_reads():
     assert factory_reads('Step') and factory_reads(' cubic ')
     assert not factory_reads('') and not factory_reads(None)
+
+
+def test_canonical_interp():
+    assert canonical_interp('Step') == 'step'
+    assert canonical_interp(' cubic ') == 'cubic'
+    assert canonical_interp('Cubicc') is None and canonical_interp(None) is None
 
 
 def test_wrap_null_e_ancora_un_compatto():

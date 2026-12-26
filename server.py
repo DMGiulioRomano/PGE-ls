@@ -82,6 +82,7 @@ from granular_ls.providers.completion_provider import (
 from granular_ls.providers.hover_provider import HoverProvider
 from granular_ls.providers.diagnostic_provider import DiagnosticProvider
 from granular_ls.envelope_snippets import build_envelope_n_points, draw_bounds
+from granular_ls.envelope_guards import canonical_interp
 from granular_ls.envelope_shapes import VALID_INTERP_TYPES, is_bp_group
 from granular_ls.loop_unit import LOOP_UNIT_SCOPE
 from granular_ls.stream_files import resolve_import_path, value_span
@@ -1141,7 +1142,7 @@ def _parse_loop_segment(item, abs_start: float = 0.0) -> dict:
 
     if len(item) >= 4:
         fourth = item[3]
-        if isinstance(fourth, str) and fourth == 'cubic':
+        if canonical_interp(fourth) == 'cubic':
             loop_dist = 'cubic'
         elif isinstance(fourth, str):
             if len(item) >= 5:
@@ -1306,7 +1307,10 @@ def _parse_envelope_value(value_str: str) -> dict:
 
     # ── Dict: {type: ..., points: [...]} o {points: [...], time_unit: ...} ──
     if isinstance(val, dict) and 'points' in val:
-        interp = str(val.get('type', 'linear'))   # 'linear' | 'cubic' | 'step'
+        # Il nome canonico, come lo tiene il motore (PGE #300). Uno che il
+        # motore rifiuta resta com'e' scritto: lo accusa la diagnostica.
+        tipo = val.get('type', 'linear')
+        interp = canonical_interp(tipo) or str(tipo)   # 'linear' | 'cubic' | 'step'
         pts = [[float(t), float(v)] for t, v in val['points']]
         result = {
             'struttura': 'breakpoints',
@@ -1371,7 +1375,7 @@ def _parse_envelope_value(value_str: str) -> dict:
 
         if len(val) >= 4:
             fourth = val[3]
-            if isinstance(fourth, str) and fourth == 'cubic':
+            if canonical_interp(fourth) == 'cubic':
                 loop_dist = 'cubic'
             elif isinstance(fourth, str):   # 'linear' (o altro interp)
                 if len(val) >= 5:
