@@ -297,6 +297,67 @@ class TestParseEnvelopeValueTimeUnit:
 
 
 # =============================================================================
+# _parse_envelope_value — il tipo globale si legge come il motore (#72)
+# =============================================================================
+
+class TestParseEnvelopeValueTipoGlobale:
+    """Il `type` del dict e lo slot interp del compatto non badano a maiuscole
+    e spazi attorno (PGE #300); ogni altro interp resta alla lettera."""
+
+    @pytest.mark.parametrize('scritto, letto', [
+        ('cubic', 'cubic'), ('Cubic', 'cubic'), ("' cubic '", 'cubic'),
+        ('STEP', 'step'), ('Linear', 'linear'),
+    ])
+    def test_type_del_dict(self, scritto, letto):
+        result = srv._parse_envelope_value(
+            f'{{type: {scritto}, points: [[0, 0], [10, 1]]}}')
+        assert result['interp'] == letto
+
+    @pytest.mark.parametrize('slot', ['cubic', 'CUBIC', ' cubic '])
+    def test_slot_del_compatto(self, slot):
+        result = srv._parse_envelope_value(
+            f"[[[0, 0], [100, 1]], 2.0, 1, '{slot}']")
+        assert result['struttura'] == 'loop'
+        assert result['loop_dist'] == 'cubic'
+
+    @pytest.mark.parametrize('slot', ['cubic', 'CUBIC', ' cubic '])
+    def test_slot_del_compatto_in_un_misto(self, slot):
+        result = srv._parse_envelope_value(
+            f"[[0, 0], [1, 1], [[[0, 0], [100, 1]], 2.0, 1, '{slot}']]")
+        assert result['struttura'] == 'misto'
+        assert [s.get('loop_dist') for s in result['segments']] == [None, 'cubic']
+
+    def test_slot_lineare_tiene_la_distribuzione(self):
+        result = srv._parse_envelope_value(
+            "[[[0, 0], [100, 1]], 2.0, 4, 'LINEAR', 'exponential']")
+        assert result['loop_dist'] == 'accelerando'
+
+    def test_nome_che_il_motore_rifiuta_resta_com_e(self):
+        """Lo accusa la diagnostica: l'editor non lo corregge."""
+        result = srv._parse_envelope_value(
+            '{type: Cubicc, points: [[0, 0], [10, 1]]}')
+        assert result['interp'] == 'Cubicc'
+        result = srv._parse_envelope_value(
+            "[[[0, 0], [100, 1]], 2.0, 1, 'Cubicc']")
+        assert result['loop_dist'] == 'base'
+
+    def test_bp_group_resta_alla_lettera(self):
+        """Il motore rifiuta `'Cubic'` in un BP group: la GUI non si apre."""
+        assert srv._parse_envelope_value("[[[0, 0], [1, 1]], 'Cubic']") is None
+
+    def test_comando_consegna_alla_gui_il_nome_canonico(self):
+        yaml_text = (
+            'streams:\n'
+            '  - stream_id: s1\n'
+            '    duration: 10.0\n'
+            '    density: {type: Cubic, points: [[0, 1], [10, 5]]}'
+        )
+        ls = _make_ls(document_text=yaml_text)
+        result = srv.handle_get_envelope_at_cursor(ls, ['file:///fake.yml', 3, 20])
+        assert result['interp'] == 'cubic'
+
+
+# =============================================================================
 # _resolve_envelope_context — param_time_unit (Step 2)
 # =============================================================================
 

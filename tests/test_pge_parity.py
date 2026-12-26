@@ -2924,6 +2924,23 @@ def test_envelope_shape_mirror_matches_engine(pge, body, time_mode, tmp_path,
         f"Drift su {body!r} ({time_mode}): motore {motore!r}, LS {ls!r}")
 
 
+@pytest.mark.parametrize('name', [
+    'linear', 'cubic', 'step', 'Cubic', 'CUBIC', ' cubic ', '\tStep\n',
+    'cubicc', '', '   ', None, 5, True, ['cubic'],
+], ids=repr)
+def test_canonical_interp_matches_engine(pge, name):
+    """Il nome che l'editor d'inviluppo tiene e' quello che tiene `Envelope`
+    (PGE #300, PGE-ls #72)."""
+    from granular_ls.envelope_guards import canonical_interp
+    from granular_ls.schema_bridge import _import_pge_module
+
+    factory = _import_pge_module(
+        'envelopes.envelope_factory').InterpolationStrategyFactory
+    if not hasattr(factory, 'canonical'):
+        engine_lacks("InterpolationStrategyFactory.canonical assente")
+    assert canonical_interp(name) == factory.canonical(name)
+
+
 def _random_envelope_bodies(seed: int, n: int):
     """Corpi casuali che mescolano ogni forma, validi e malformati, scritti
     come li scrive uno YAML (bool, null, stringhe, infiniti)."""

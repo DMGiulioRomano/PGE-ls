@@ -231,11 +231,20 @@ KWARG_HINT = (
 # REGOLE — i predicati del motore che `envelope_shapes` non ha
 # =============================================================================
 
+def canonical_interp(name: Any) -> Optional[str]:
+    """`InterpolationStrategyFactory.canonical`: il nome d'interpolazione
+    senza spazi attorno e minuscolo, o None se non e' nel registro. Vale per
+    il tipo globale (il `type` del dict, lo slot interp del compatto); gli
+    altri interp il motore li confronta alla lettera."""
+    if not isinstance(name, str):
+        return None
+    canonico = name.strip().lower()
+    return canonico if canonico in INTERP_TYPES else None
+
+
 def factory_reads(name: Any) -> bool:
-    """`InterpolationStrategyFactory.reads` su un nome: stringa che, tolti
-    gli spazi attorno e minuscola, e' nel registro. Non bada a maiuscole e
-    spazi perche' `canonical` non ci bada."""
-    return isinstance(name, str) and name.strip().lower() in INTERP_TYPES
+    """`InterpolationStrategyFactory.reads`: `canonical` legge il nome."""
+    return canonical_interp(name) is not None
 
 
 def _is_iterable(value: Any) -> bool:
