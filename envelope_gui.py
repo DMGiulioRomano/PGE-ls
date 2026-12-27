@@ -12,8 +12,12 @@ Dipendenze: matplotlib (pip install matplotlib)
 
 import argparse
 import collections
+import contextlib
 import copy
+import json
+import math
 import sys
+from decimal import Decimal
 from typing import List, Tuple
 
 Point = Tuple[float, float]   # (t, v)  —  t in [0, end_time], v in [y_min, y_max]
@@ -24,10 +28,30 @@ Point = Tuple[float, float]   # (t, v)  —  t in [0, end_time], v in [y_min, y_
 # =============================================================================
 
 def _fmt(v: float) -> str:
-    """Formatta un float senza zeri inutili, mantenendo sempre il punto."""
+    """
+    Formatta un float senza zeri inutili, mantenendo sempre il punto.
+
+    Le cifre sono quelle del numero: arrotondare qui cambierebbe un valore che
+    nessuno ha toccato (#83). I numeri che nascono da un gesto si arrotondano
+    dove nascono (`_round_edit`); le 12 cifre tolgono solo il rumore dei conti
+    (0.30000000000000004). Mai l'esponente: `1e-05`, per YAML 1.1, e' una
+    stringa.
+    """
+    v = round(float(v), 12)
     if v == int(v):
         return f'{int(v)}.0'
-    return str(round(v, 4))
+    return format(Decimal(repr(v)), 'f')
+
+
+def _fmt_pct(pct: float) -> str:
+    """Una percentuale del pattern: `50`, `12.5`."""
+    testo = _fmt(pct)
+    return testo[:-2] if testo.endswith('.0') else testo
+
+
+def _round_edit(x: float, decimals: int = 4) -> float:
+    """Un numero preso dal mouse o ricalcolato da una trasformazione."""
+    return round(x, decimals)
 
 
 def sort_points(points: List[Point]) -> List[Point]:
@@ -54,8 +78,7 @@ def to_compact_loop(points: List[Point], end_time: float, n_reps: int) -> str:
     et = end_time or 1.0
     pattern = []
     for t, v in pts:
-        pct = int(round(t / et * 100))
-        pattern.append(f'[{pct}, {_fmt(v)}]')
+        pattern.append(f'[{_fmt_pct(t / et * 100)}, {_fmt(v)}]')
     pattern_str = '[' + ', '.join(pattern) + ']'
     return f'[{pattern_str}, {_fmt(end_time)}, {n_reps}]'
 
@@ -105,7 +128,7 @@ def to_misto_format(segments: list) -> str:
     Breakpoints con interp cubic/step (o flag 'bp_group') → BP group
     [[[t,v],...], "interp"] (PGE #64): in un misto l'interp di zona è
     esprimibile SOLO come gruppo.
-    Loop → sezione compatta [[[%,v],...], abs_end, n, ...].
+    Loop → sezione compatta (`to_loop`).
     """
     elements = []
     for seg in segments:
@@ -117,78 +140,88 @@ def to_misto_format(segments: list) -> str:
             for t, v in sort_points(seg['points']):
                 elements.append(f'[{_fmt(t)}, {_fmt(v)}]')
         else:
-            abs_start = seg.get('abs_start', 0.0)
-            duration  = seg.get('duration', seg.get('end_time', 1.0))
-            abs_end   = abs_start + duration
-            n_reps    = seg.get('n_reps', 4)
-            ld        = seg.get('loop_dist', 'base')
-            ratio     = seg.get('ratio', 1.5)
-            exponent  = seg.get('exponent', 2.0)
-
-            pts = sort_points(seg['points'])
-            pattern = []
-            for t, v in pts:
-                pct = int(round(t))   # punti già in % [0, 100]
-                pattern.append(f'[{pct}, {_fmt(v)}]')
-            pattern_str = '[' + ', '.join(pattern) + ']'
-            base = f'[{pattern_str}, {_fmt(abs_end)}, {n_reps}'
-
-            if ld == 'cubic':
-                elements.append(base + ', "cubic"]')
-            elif ld == 'accelerando':
-                elements.append(base + ', "linear", "exponential"]')
-            elif ld == 'ritardando':
-                elements.append(base + ', "linear", "logarithmic"]')
-            elif ld == 'geometrico':
-                elements.append(base + f', "linear", {{type: geometric, ratio: {_fmt(ratio)}}}]')
-            elif ld == 'power':
-                elements.append(base + f', "linear", {{type: power, exponent: {_fmt(exponent)}}}]')
-            else:
-                elements.append(base + ']')
+            elements.append(to_loop(seg))
 
     return '[' + ', '.join(elements) + ']'
 
 
-def to_compact_loop_full(
-    points: List[Point],
-    end_time: float,
-    n_reps: int,
-    loop_dist: str = 'base',
-    ratio: float = 1.5,
-    exponent: float = 2.0,
-) -> str:
+def to_loop(seg: dict) -> str:
     """
-    Compact loop con tutte le varianti di distribuzione temporale.
+    Serializza un segmento loop nel compatto del motore:
+    [[[%, v], ...], end_time, n_reps, interp?, time_dist?, wrap?]
 
-    loop_dist:
-      'base'        → [pattern, et, n]
-      'cubic'       → [pattern, et, n, "cubic"]
-      'accelerando' → [pattern, et, n, "linear", "exponential"]
-      'ritardando'  → [pattern, et, n, "linear", "logarithmic"]
-      'geometrico'  → [pattern, et, n, "linear", {type: geometric, ratio: r}]
-      'power'       → [pattern, et, n, "linear", {type: power, exponent: e}]
+    I punti sono in percentuale del ciclo, `end_time` e' l'istante assoluto in
+    cui finisce. Gli slot opzionali si scrivono fino all'ultimo dichiarato, e
+    uno saltato e' `null`, non il suo default: in un misto il motore prende il
+    tipo dell'intero envelope dal primo ciclo che lo dichiara, e un "linear"
+    messo per riempire vincerebbe sul "cubic" di un ciclo dopo.
     """
-    pts = sort_points(points)
-    et = end_time or 1.0
-    pattern = []
-    for t, v in pts:
-        pct = int(round(t / et * 100))
-        pattern.append(f'[{pct}, {_fmt(v)}]')
-    pattern_str = '[' + ', '.join(pattern) + ']'
-    base = f'[{pattern_str}, {_fmt(end_time)}, {n_reps}'
+    pattern = ', '.join(f'[{_fmt_pct(pct)}, {_fmt(v)}]'
+                        for pct, v in sort_points(seg['points']))
+    end_time = seg.get(
+        'end_time', seg.get('abs_start', 0.0) + seg.get('duration', 1.0))
+    slots = [seg.get('interp'), seg.get('time_dist'), seg.get('wrap')]
+    while slots and slots[-1] is None:
+        slots.pop()
+    return '[' + ', '.join([
+        f'[{pattern}]', _fmt(end_time), str(seg.get('n_reps', 4)),
+        *(_flow(slot) for slot in slots)]) + ']'
 
-    if loop_dist == 'cubic':
-        return base + ', "cubic"]'
-    elif loop_dist == 'accelerando':
-        return base + ', "linear", "exponential"]'
-    elif loop_dist == 'ritardando':
-        return base + ', "linear", "logarithmic"]'
-    elif loop_dist == 'geometrico':
-        return base + f', "linear", {{type: geometric, ratio: {_fmt(ratio)}}}]'
-    elif loop_dist == 'power':
-        return base + f', "linear", {{type: power, exponent: {_fmt(exponent)}}}]'
-    else:  # 'base'
-        return base + ']'
+
+def _flow(value) -> str:
+    """Il valore di uno slot opzionale in YAML flow."""
+    if isinstance(value, dict):
+        # il nome di una distribuzione dentro il dict si scrive nudo
+        return '{' + ', '.join(
+            f'{k}: {v if k == "type" and _dist_label(v) else _flow(v)}'
+            for k, v in value.items()) + '}'
+    if isinstance(value, float):
+        return _fmt(value)
+    return json.dumps(value, ensure_ascii=False)   # str, int, bool, None
+
+
+# Le distribuzioni temporali del motore (alias compresi) e il nome che hanno
+# nei controlli dell'editor.
+_DIST_LABELS = {
+    'exponential': 'accelerando', 'exp': 'accelerando',
+    'logarithmic': 'ritardando',  'log': 'ritardando',
+    'geometric':   'geometrico',  'geo': 'geometrico',
+    'power':       'power',
+}
+
+
+def _dist_label(name):
+    """Il nome dell'editor per una distribuzione del motore, o None."""
+    return _DIST_LABELS.get(name.lower()) if isinstance(name, str) else None
+
+
+def read_time_dist(spec) -> tuple:
+    """
+    Che cosa mostrano i controlli per il quinto slot di un compatto:
+    (loop_dist, ratio, exponent).
+
+    E' una vista, non una traduzione: `{type: exponential, rate: 3}` si mostra
+    come 'accelerando' e il `rate` resta nel segmento. Una distribuzione che
+    l'editor non conosce si mostra come 'base'.
+    """
+    params = spec if isinstance(spec, dict) else {'type': spec}
+
+    def numero(chiave, default):
+        v = params.get(chiave)
+        return float(v) if isinstance(v, (int, float)) else default
+
+    return (_dist_label(params.get('type')) or 'base',
+            numero('ratio', 1.5), numero('exponent', 2.0))
+
+
+def build_time_dist(loop_dist: str, ratio: float, exponent: float):
+    """Il quinto slot per una scelta fatta coi controlli dell'editor."""
+    return {
+        'accelerando': 'exponential',
+        'ritardando':  'logarithmic',
+        'geometrico':  {'type': 'geometric', 'ratio': ratio},
+        'power':       {'type': 'power', 'exponent': exponent},
+    }.get(loop_dist)
 
 
 # =============================================================================
@@ -205,7 +238,7 @@ def _compute_rep_times(end_time, n_reps, loop_dist, ratio=1.5, exponent=2.0):
     Calcola (t_start, t_end) per ciascuna delle n_reps ripetizioni del loop.
 
     Distribuzioni supportate:
-      'base' / 'cubic' → durate uniformi
+      'base'           → durate uniformi
       'accelerando'    → durate decrescenti (esponenziale r=0.6)
       'ritardando'     → durate crescenti   (esponenziale r=1/0.6)
       'geometrico'     → durate con ratio geometrico (ratio fornito)
@@ -214,7 +247,7 @@ def _compute_rep_times(end_time, n_reps, loop_dist, ratio=1.5, exponent=2.0):
     if n_reps <= 0:
         return []
 
-    if loop_dist in ('base', 'cubic'):
+    if loop_dist == 'base':
         dur = end_time / n_reps
         return [(k * dur, (k + 1) * dur) for k in range(n_reps)]
 
@@ -278,6 +311,41 @@ def _pchip(xs, ys, x_new):
         + (t**3 - t**2)       * h[idx] * d[idx + 1]
     )
 
+
+
+def _curve(ts, vs, interp, n=_CURVE_DENSITY):
+    """La linea che l'interpolazione disegna fra i punti, in (ts, vs)."""
+    if len(ts) < 2:
+        return list(ts), list(vs)
+    if interp == 'cubic':
+        import numpy as np
+        t_dense = np.linspace(ts[0], ts[-1], n)
+        return t_dense.tolist(), _pchip(ts, vs, t_dense).tolist()
+    if interp == 'step':
+        c_ts, c_vs = [ts[0]], [vs[0]]
+        for t, v in zip(ts[1:], vs[1:]):
+            c_ts += [t, t]
+            c_vs += [c_vs[-1], v]
+        return c_ts, c_vs
+    return list(ts), list(vs)
+
+
+def _loop_curve(points, rep_times, abs_start, interp):
+    """La linea di un ciclo ripetuto: il pattern (in %) dentro ogni ripetizione."""
+    all_ts, all_vs = [], []
+    for t_start, t_end in rep_times:
+        rep_ts = [abs_start + t_start + pct / 100.0 * (t_end - t_start)
+                  for pct, _ in points]
+        if interp == 'step' and all_ts:
+            # fra un ciclo e il prossimo il gradino tiene l'ultimo valore
+            all_ts.append(rep_ts[0])
+            all_vs.append(all_vs[-1])
+        c_ts, c_vs = _curve(rep_ts, [v for _, v in points], interp, _REP_PTS)
+        all_ts.extend(c_ts)
+        all_vs.extend(c_vs)
+    return all_ts, all_vs
+
+
 # dark theme colors
 _BG     = '#1e1e1e'
 _BG2    = '#252526'
@@ -298,7 +366,6 @@ class EnvelopeEditor:
     # Etichette per il radio loop distribuzione (display → chiave interna)
     _LOOP_DIST_LABELS = (
         'Base',
-        'Cubic',
         'Accelerando',
         'Ritardando',
         'Geometrico',
@@ -306,12 +373,16 @@ class EnvelopeEditor:
     )
     _LOOP_DIST_KEYS = {
         'Base': 'base',
-        'Cubic': 'cubic',
         'Accelerando': 'accelerando',
         'Ritardando': 'ritardando',
         'Geometrico': 'geometrico',
         'Power law': 'power',
     }
+
+    # Riquadro sotto l'accordion: intero, o diviso fra i due pannelli di un loop
+    _PANEL_FULL  = (0.01, 0.10, 0.29, 0.20)
+    _PANEL_LEFT  = (0.01, 0.10, 0.12, 0.20)
+    _PANEL_RIGHT = (0.14, 0.10, 0.16, 0.20)
 
     def __init__(
         self,
@@ -319,12 +390,7 @@ class EnvelopeEditor:
         y_max: float,
         end_time: float,
         initial_points: List[Point] = None,
-        struttura: str = 'breakpoints',
         interp: str = 'linear',
-        loop_dist: str = 'base',
-        n_reps: int = 4,
-        ratio: float = 1.5,
-        exponent: float = 2.0,
         segments: list = None,
         param_name: str = '',
         bp_group: bool = False,
@@ -345,22 +411,6 @@ class EnvelopeEditor:
         # ── Sempre segment-based: normalizza input in self._segments ───────
         if segments:
             self._segments = [dict(s) for s in segments]
-        elif struttura == 'loop':
-            pts = sort_points(
-                initial_points if initial_points
-                else [(0.0, y_min), (100.0, y_max)]
-            )
-            self._segments = [{
-                'type':      'loop',
-                'loop_dist': loop_dist,
-                'n_reps':    n_reps,
-                'ratio':     ratio,
-                'exponent':  exponent,
-                'abs_start': 0.0,
-                'duration':  end_time,
-                'end_time':  end_time,
-                'points':    pts,
-            }]
         else:  # breakpoints
             pts = sort_points(
                 initial_points if initial_points
@@ -387,22 +437,15 @@ class EnvelopeEditor:
 
         self._active_seg = 0
 
-        # Carica stato iniziale dal primo segmento
-        seg0      = self._segments[0]
-        struttura = seg0['type']
-        interp    = seg0.get('interp', 'linear')
-        loop_dist = seg0.get('loop_dist', 'base')
-        n_reps    = seg0.get('n_reps', 4)
-        ratio     = seg0.get('ratio', 1.5)
-        exponent  = seg0.get('exponent', 2.0)
-        end_time  = seg0.get('end_time', end_time)
-
-        self._struttura      = struttura
-        self._interp         = interp
-        self._loop_dist      = loop_dist
-        self._n_reps         = n_reps
-        self._ratio          = ratio
-        self._exponent       = exponent
+        # Stato del canvas: lo riempie `_load_segment`, qui sotto
+        self._struttura      = 'breakpoints'
+        self._interp         = 'linear'   # di un loop, lo slot com'e' scritto
+        self._loop_dist      = 'base'
+        self._n_reps         = 4
+        self._ratio          = 1.5
+        self._exponent       = 2.0
+        # True mentre e' il codice a scrivere nei widget: i callback tacciono
+        self._syncing        = False
         self._preview_mode   = False
         self._total_preview  = False
 
@@ -433,7 +476,7 @@ class EnvelopeEditor:
         # ── Limite sinistro asse X del segmento BP corrente ───────────────
         self._seg_xmin = 0.0   # t_start del segmento attivo (0 per segmento unico)
 
-        self.points: List[Point] = sort_points(seg0['points'])
+        self.points: List[Point] = []
 
         # ── Undo / Redo ───────────────────────────────────────────────────────
         self._undo_stack: collections.deque = collections.deque(maxlen=50)
@@ -441,10 +484,8 @@ class EnvelopeEditor:
         self._undoing = False   # True durante _restore_state → sopprime push
 
         self._build_figure()
-        self._sync_initial_state()
+        self._load_segment(0)
         self._update_seg_chips()
-        self._redraw()
-        self._update_preview()
 
     # -------------------------------------------------------------------------
     # Costruzione figura
@@ -537,8 +578,8 @@ class EnvelopeEditor:
         self._ax_str_lp  = ax_str_lp
         self._btn_str_lp = btn_str_lp
 
-        # ── Accordion: sub-panel Interpolazione (Breakpoints) ─────────────
-        self._ax_interp = fig.add_axes([0.01, 0.10, 0.29, 0.20], facecolor='#2d2d2d')
+        # ── Accordion: sub-panel Interpolazione ───────────────────────────
+        self._ax_interp = fig.add_axes(self._PANEL_FULL, facecolor='#2d2d2d')
         self._ax_interp.set_title('Interpolazione', color=_FG, fontsize=9, pad=3)
         self.radio_interp = RadioButtons(
             self._ax_interp, ('Linear', 'Step', 'Cubic'), active=0, activecolor=_LINE,
@@ -547,10 +588,9 @@ class EnvelopeEditor:
             lbl.set_color(_FG)
             lbl.set_fontsize(10)
         self.radio_interp.on_clicked(self._on_interp_change)
-        # visibile di default (struttura iniziale = breakpoints)
 
         # ── Accordion: sub-panel Distribuzione loop ───────────────────────
-        self._ax_loop = fig.add_axes([0.01, 0.10, 0.29, 0.20], facecolor='#2d2d2d')
+        self._ax_loop = fig.add_axes(self._PANEL_RIGHT, facecolor='#2d2d2d')
         self._ax_loop.set_title('Distribuzione loop', color=_FG, fontsize=9, pad=3)
         self.radio_loop = RadioButtons(
             self._ax_loop, self._LOOP_DIST_LABELS, active=0, activecolor=_LINE,
@@ -714,59 +754,6 @@ class EnvelopeEditor:
         fig.canvas.mpl_connect('axes_leave_event',     self._on_axes_leave)
 
     # -------------------------------------------------------------------------
-    # Sincronizzazione stato iniziale → widget
-    # -------------------------------------------------------------------------
-
-    def _sync_initial_state(self):
-        """
-        Allinea i RadioButtons e la visibilità dei pannelli allo stato
-        iniziale (usato quando la GUI viene aperta con un envelope esistente).
-        """
-        is_loop = self._struttura == 'loop'
-
-        # Accordion headers
-        self._update_struttura_header_style(self._struttura)
-
-        # Interpolazione
-        interp_labels = [l.get_text() for l in self.radio_interp.labels]
-        interp_target = self._interp.capitalize()
-        if interp_target in interp_labels:
-            self.radio_interp.set_active(interp_labels.index(interp_target))
-
-        # Distribuzione loop
-        loop_rev = {v: k for k, v in self._LOOP_DIST_KEYS.items()}
-        loop_target = loop_rev.get(self._loop_dist, 'Base')
-        loop_labels = [l.get_text() for l in self.radio_loop.labels]
-        if loop_target in loop_labels:
-            self.radio_loop.set_active(loop_labels.index(loop_target))
-
-        # Visibilità condizionale pannelli Col 2 / Col 3
-        self._set_radio_visible(self._ax_interp, not is_loop)
-        self._set_radio_visible(self._ax_loop, is_loop)
-        if not is_loop:
-            self._ax_interp.set_title('Interpolazione', color=_FG, fontsize=9, pad=3)
-            for lbl in self.radio_interp.labels:
-                lbl.set_color(_FG)
-        if is_loop:
-            self._ax_loop.set_title('Distribuzione loop', color=_FG, fontsize=9, pad=3)
-            for lbl in self.radio_loop.labels:
-                lbl.set_color(_FG)
-
-        # Parametri loop
-        self._set_loop_params_visible(is_loop)
-        if is_loop and self._loop_dist in ('geometrico', 'power'):
-            self._lbl_extra.set_text('ratio:' if self._loop_dist == 'geometrico' else 'esponente:')
-            val = self._ratio if self._loop_dist == 'geometrico' else self._exponent
-            self.txt_extra.set_val(str(val))
-
-        # n_reps
-        self.txt_nreps.set_val(str(self._n_reps))
-
-        # Schede: stile iniziale
-        if is_loop:
-            self._update_tab_style()
-
-    # -------------------------------------------------------------------------
     # Accordion helpers
     # -------------------------------------------------------------------------
 
@@ -821,7 +808,10 @@ class EnvelopeEditor:
 
         Regola: se il segmento più a destra è di tipo 'breakpoints' e il suo
         ultimo punto ha X < self.end_time, inseriamo automaticamente un punto
-        in (self.end_time, last_y).  Il punto diventa reale e modificabile.
+        in (self.end_time, last_y).  Il punto e' modificabile, e diventa reale
+        appena il segmento cambia: finche' nessuno lo tocca si salva cio' che
+        c'era (`_written_segment`), perche' con la cubica un punto in piu'
+        cambia le tangenti, e quindi la curva.
 
         Si applica SOLO all'ultimo segmento perché:
         - i segmenti intermedi hanno il confine destro definito dal segmento
@@ -837,8 +827,23 @@ class EnvelopeEditor:
         last_t, last_v = max(pts, key=lambda p: p[0])
         ref = self.end_time
         if last_t < ref - 1e-9:
-            last_seg['points'] = sort_points(pts + [(ref, last_v)])
+            con_implicito = sort_points([*pts, (ref, last_v)])
+            last_seg['implicit'] = {
+                'written': pts, 'shown': con_implicito,
+                'interp': last_seg.get('interp'),
+            }
+            last_seg['points'] = con_implicito
             last_seg['end_time'] = ref
+
+    @staticmethod
+    def _written_segment(seg: dict) -> dict:
+        """L'ultimo segmento senza il punto implicito, se e' ancora com'era."""
+        implicit = seg.get('implicit')
+        if (implicit and seg.get('interp') == implicit['interp']
+                and [tuple(p) for p in seg['points']]
+                == [tuple(p) for p in implicit['shown']]):
+            return dict(seg, points=implicit['written'])
+        return seg
 
     # -------------------------------------------------------------------------
 
@@ -1144,6 +1149,14 @@ class EnvelopeEditor:
                 self.ax.set_xlim(new_xmin, new_xmax)
         self.fig.canvas.draw_idle()
 
+    def _canvas_point(self, event) -> Point:
+        """Il punto sotto il mouse, arrotondato e dentro i bordi del canvas."""
+        is_bp = self._struttura == 'breakpoints'
+        t = max(0.0, _round_edit(event.xdata, 4 if is_bp else 2))
+        if not is_bp:
+            t = min(self.end_time, t)
+        return t, max(self.y_min, min(self.y_max, _round_edit(event.ydata)))
+
     def _on_press(self, event):
         if event.inaxes is not self.ax or event.xdata is None:
             return
@@ -1207,8 +1220,7 @@ class EnvelopeEditor:
             if not self._undoing:
                 self._push_undo()
             is_bp = self._struttura == 'breakpoints'
-            t = max(0.0, event.xdata if is_bp else min(self.end_time, event.xdata))
-            v = max(self.y_min, min(self.y_max, event.ydata))
+            t, v = self._canvas_point(event)
             self.points.append((t, v))
             self.points = sort_points(self.points)
             for i, (pt, pv) in enumerate(self.points):
@@ -1247,7 +1259,7 @@ class EnvelopeEditor:
             if event.inaxes is self.ax and event.xdata is not None:
                 eps   = 0.01
                 x_lo  = eps if self._split_preview_proportional else self._split_preview_seg_start + eps
-                new_x = max(x_lo, min(self._split_preview_seg_end - eps, event.xdata))
+                new_x = max(x_lo, min(self._split_preview_seg_end - eps, _round_edit(event.xdata)))
                 self._split_preview_x = new_x
                 self._redraw()
                 self._draw_total_preview_decorations()
@@ -1270,8 +1282,7 @@ class EnvelopeEditor:
         if self._total_preview or self._sel < 0 or event.inaxes is not self.ax or event.xdata is None:
             return
         is_bp = self._struttura == 'breakpoints'
-        t = max(0.0, event.xdata if is_bp else min(self.end_time, event.xdata))
-        v = max(self.y_min, min(self.y_max, event.ydata))
+        t, v = self._canvas_point(event)
         self.points[self._sel] = (t, v)
         self.points = sort_points(self.points)
         for i, (pt, pv) in enumerate(self.points):
@@ -1308,6 +1319,9 @@ class EnvelopeEditor:
 
         # ── Finalizza boundary drag ───────────────────────────────────────
         if self._boundary_drag_idx is not None:
+            for seg in self._segments[self._boundary_drag_idx:][:2]:
+                if seg['type'] == 'breakpoints':
+                    seg['points'] = [(_round_edit(t), v) for t, v in seg['points']]
             self._boundary_drag_idx = None
             self._sel = -1
             self._draw_total_preview_decorations()
@@ -1415,7 +1429,8 @@ class EnvelopeEditor:
             seg = self._segments[self._active_seg]
             et_val = seg.get('end_time', self.end_time) if seg['type'] == 'breakpoints' \
                      else seg.get('end_time', seg.get('abs_start', 0.0) + seg.get('duration', 1.0))
-            self.txt_endtime.set_val(f'{et_val:.4g}')
+            with self._syncing_widgets():
+                self.txt_endtime.set_val(_fmt(et_val))
 
     def _save_current_segment(self):
         """Salva lo stato del canvas nel segmento attivo."""
@@ -1429,30 +1444,29 @@ class EnvelopeEditor:
             if self.points:
                 seg['end_time'] = max(t for t, v in self.points)
         else:
-            seg['loop_dist'] = self._loop_dist
-            seg['n_reps']    = self._n_reps
-            seg['ratio']     = self._ratio
-            seg['exponent']  = self._exponent
-            # Per loop: legge end_time dal TextBox come prima
-            try:
-                et_val = float(self.txt_endtime.text)
-                if et_val > 0:
-                    seg['end_time'] = et_val
-                    seg['duration'] = et_val - seg.get('abs_start', 0.0)
-            except ValueError:
-                pass
+            seg['interp'] = self._interp
+            seg['n_reps'] = self._n_reps
+            # Il quinto slot si riscrive solo se i controlli dicono altro da
+            # cio' che mostravano: non sanno dire tutto cio' che ci puo' stare.
+            scelta = (self._loop_dist, self._ratio, self._exponent)
+            if scelta != read_time_dist(seg.get('time_dist')):
+                seg['time_dist'] = build_time_dist(*scelta)
+            # end_time / duration li tiene aggiornati _on_endtime_change
 
     def _on_endtime_change(self, text: str):
         """Aggiorna end_time / duration del segmento attivo in tempo reale."""
-        if self._active_seg >= len(self._segments):
+        if self._syncing or self._active_seg >= len(self._segments):
             return
         try:
             et_val = float(text)
         except ValueError:
             return
-        if et_val <= 0:
-            return
         seg = self._segments[self._active_seg]
+        # Un loop finisce dopo l'istante in cui comincia. Chi scrive «12»
+        # passa per «1»: finche' il numero non va, resta l'ultimo buono.
+        start = seg.get('abs_start', 0.0) if seg['type'] == 'loop' else 0.0
+        if not math.isfinite(et_val) or et_val <= start:
+            return
         seg['end_time'] = et_val
         if seg['type'] == 'loop':
             seg['duration'] = et_val - seg.get('abs_start', 0.0)
@@ -1480,12 +1494,13 @@ class EnvelopeEditor:
         if seg['type'] == 'breakpoints':
             pts = self.points
             seg_end   = max(t for t, v in pts) if pts else seg.get('end_time', self.end_time)
-            seg_start = min(t for t, v in pts) if pts else 0.0
+            # Il primo segmento si vede dall'inizio dello stream.
+            seg_start = min(t for t, v in pts) if pts and i > 0 else 0.0
             self._seg_xmin = seg_start
             self.end_time = seg_end
             seg['end_time'] = seg_end
-            span = seg_end - seg_start
-            self.ax.set_xlim(seg_start, seg_end if pts else seg_start + 0.5)
+            self.ax.set_xlim(
+                seg_start, seg_end if seg_end > seg_start else seg_start + 0.5)
             self.ax.set_xlabel('tempo (s)', color=_AXIS, fontsize=8)
             self._struttura    = 'breakpoints'
             self._interp       = seg.get('interp', 'linear')
@@ -1493,10 +1508,11 @@ class EnvelopeEditor:
         else:
             # Carica i parametri loop prima di impostare xlim (dipende da _preview_mode)
             self._struttura = 'loop'
-            self._loop_dist = seg.get('loop_dist', 'base')
+            self._interp    = seg.get('interp')
+            self._loop_dist, self._ratio, self._exponent = read_time_dist(
+                seg.get('time_dist'))
             self._n_reps    = seg.get('n_reps', 4)
-            self._ratio     = seg.get('ratio', 1.5)
-            self._exponent  = seg.get('exponent', 2.0)
+            self._seg_xmin  = 0.0
             self.end_time   = 100.0
             if self._preview_mode:
                 abs_start = seg.get('abs_start', 0.0)
@@ -1728,10 +1744,7 @@ class EnvelopeEditor:
         else:
             new_seg = {
                 'type':      'loop',
-                'loop_dist': 'base',
                 'n_reps':    4,
-                'ratio':     1.5,
-                'exponent':  2.0,
                 'abs_start': t_start,
                 'duration':  duration,
                 'end_time':  t_end,
@@ -1760,7 +1773,7 @@ class EnvelopeEditor:
                 new_span  = t_end - old_start
                 if old_span > 1e-9:
                     scale = new_span / old_span
-                    new_pts = [[old_start + (t - old_start) * scale, v] for t, v in pts]
+                    new_pts = [[_round_edit(old_start + (t - old_start) * scale), v] for t, v in pts]
                 else:
                     new_pts = [[t_end if abs(t - old_end) < 1e-9 else t, v] for t, v in pts]
             else:
@@ -2054,7 +2067,7 @@ class EnvelopeEditor:
         lo = 0.0 if idx == 0 else boundaries[idx - 1]
         hi = self._stream_end_time if idx >= len(self._segments) - 2 else boundaries[idx + 1]
         eps = 0.01
-        new_x = max(lo + eps, min(hi - eps, new_x))
+        new_x = max(lo + eps, min(hi - eps, _round_edit(new_x)))
 
         seg_l = self._segments[idx]
         seg_r = self._segments[idx + 1]
@@ -2162,7 +2175,7 @@ class EnvelopeEditor:
         """Ritorna copia di seg con tutte le coordinate temporali moltiplicate per scale."""
         seg = dict(seg)
         if seg['type'] == 'breakpoints':
-            seg['points']   = [[t * scale, v] for t, v in seg.get('points', [])]
+            seg['points']   = [[_round_edit(t * scale), v] for t, v in seg.get('points', [])]
             if 'end_time' in seg:
                 seg['end_time'] = seg['end_time'] * scale
         else:
@@ -2196,7 +2209,6 @@ class EnvelopeEditor:
 
     def _get_total_preview_data(self):
         """Genera la curva completa espandendo tutti i segmenti in coordinate assolute."""
-        import numpy as np
         all_ts, all_vs = [], []
 
         segs = list(self._segments)
@@ -2219,41 +2231,23 @@ class EnvelopeEditor:
             vs = [p[1] for p in pts]
 
             if seg['type'] == 'breakpoints':
-                interp = seg.get('interp', 'linear')
-                if interp == 'cubic' and len(ts) >= 2:
-                    t_dense = np.linspace(ts[0], ts[-1], _CURVE_DENSITY)
-                    v_dense = _pchip(np.array(ts, float), np.array(vs, float), t_dense)
-                    all_ts.extend(t_dense.tolist())
-                    all_vs.extend(v_dense.tolist())
-                else:
-                    all_ts.extend(ts)
-                    all_vs.extend(vs)
+                c_ts, c_vs = _curve(ts, vs, seg.get('interp', 'linear'))
+                all_ts.extend(c_ts)
+                all_vs.extend(c_vs)
 
             else:  # loop
                 abs_start = seg.get('abs_start', 0.0)
                 duration  = seg.get('duration', seg.get('end_time', 1.0))
                 n_reps    = seg.get('n_reps', 4)
-                loop_dist = seg.get('loop_dist', 'base')
-                ratio     = seg.get('ratio', 1.5)
-                exponent  = seg.get('exponent', 2.0)
-                use_cubic = loop_dist == 'cubic'
                 if duration <= 0:
                     continue
-                fracs = [t / 100.0 for t in ts]   # punti loop in % [0, 100]
                 rep_times = _compute_rep_times(
-                    duration, n_reps, loop_dist, ratio, exponent
+                    duration, n_reps, *read_time_dist(seg.get('time_dist'))
                 )
-                for t_s, t_e in rep_times:
-                    rep_dur = t_e - t_s
-                    rep_ts  = [abs_start + t_s + f * rep_dur for f in fracs]
-                    if use_cubic and len(rep_ts) >= 2:
-                        t_dense = np.linspace(rep_ts[0], rep_ts[-1], _REP_PTS)
-                        v_dense = _pchip(np.array(rep_ts, float), np.array(vs, float), t_dense)
-                        all_ts.extend(t_dense.tolist())
-                        all_vs.extend(v_dense.tolist())
-                    else:
-                        all_ts.extend(rep_ts)
-                        all_vs.extend(vs)
+                c_ts, c_vs = _loop_curve(pts, rep_times, abs_start,
+                                         seg.get('interp'))
+                all_ts.extend(c_ts)
+                all_vs.extend(c_vs)
 
         return all_ts, all_vs
 
@@ -2272,6 +2266,15 @@ class EnvelopeEditor:
             except AttributeError:
                 pass
 
+    @contextlib.contextmanager
+    def _syncing_widgets(self):
+        """Scrive nei widget senza che i loro callback lo leggano come un gesto."""
+        prima, self._syncing = self._syncing, True
+        try:
+            yield
+        finally:
+            self._syncing = prima
+
     def _sync_controls_for_current_struttura(self):
         """Allinea radio buttons e visibilità pannelli allo stato corrente."""
         is_loop = self._struttura == 'loop'
@@ -2279,41 +2282,27 @@ class EnvelopeEditor:
         # Accordion headers
         self._update_struttura_header_style(self._struttura)
 
-        # Interpolazione
-        interp_labels = [l.get_text() for l in self.radio_interp.labels]
-        interp_target = self._interp.capitalize()
-        if interp_target in interp_labels:
-            self.radio_interp.set_active(interp_labels.index(interp_target))
+        with self._syncing_widgets():
+            # Uno slot non dichiarato vale Linear; uno che il motore non legge
+            # resta scritto com'e' finche' non se ne sceglie un altro.
+            nomi = [l.get_text().lower() for l in self.radio_interp.labels]
+            self.radio_interp.set_active(
+                nomi.index(self._interp) if self._interp in nomi else 0)
+            self.radio_loop.set_active(
+                list(self._LOOP_DIST_KEYS.values()).index(self._loop_dist))
+            self.txt_nreps.set_val(str(self._n_reps))
+            if is_loop and self._loop_dist in ('geometrico', 'power'):
+                self._lbl_extra.set_text('ratio:' if self._loop_dist == 'geometrico' else 'esponente:')
+                val = self._ratio if self._loop_dist == 'geometrico' else self._exponent
+                self.txt_extra.set_val(str(val))
 
-        # Distribuzione loop
-        loop_rev = {v: k for k, v in self._LOOP_DIST_KEYS.items()}
-        loop_target = loop_rev.get(self._loop_dist, 'Base')
-        loop_labels = [l.get_text() for l in self.radio_loop.labels]
-        if loop_target in loop_labels:
-            self.radio_loop.set_active(loop_labels.index(loop_target))
-
-        # Visibilità mutuamente esclusiva — nascondi tutti gli artist figli
-        self._set_radio_visible(self._ax_interp, not is_loop)
+        # Interpolazione sempre; per un loop divide lo spazio con la distribuzione
+        self._ax_interp.set_position(
+            self._PANEL_LEFT if is_loop else self._PANEL_FULL)
         self._set_radio_visible(self._ax_loop, is_loop)
-
-        if not is_loop:
-            self._ax_interp.set_title('Interpolazione', color=_FG, fontsize=9, pad=3)
-            for lbl in self.radio_interp.labels:
-                lbl.set_color(_FG)
-        else:
-            self._ax_loop.set_title('Distribuzione loop', color=_FG, fontsize=9, pad=3)
-            for lbl in self.radio_loop.labels:
-                lbl.set_color(_FG)
 
         # Parametri loop (incluso end_time)
         self._set_loop_params_visible(is_loop)
-        if is_loop and self._loop_dist in ('geometrico', 'power'):
-            self._lbl_extra.set_text('ratio:' if self._loop_dist == 'geometrico' else 'esponente:')
-            val = self._ratio if self._loop_dist == 'geometrico' else self._exponent
-            self.txt_extra.set_val(str(val))
-
-        # n_reps
-        self.txt_nreps.set_val(str(self._n_reps))
 
         self.fig.canvas.draw_idle()
 
@@ -2339,7 +2328,7 @@ class EnvelopeEditor:
             ts = [p[0] for p in pts]
             t_min, t_max = min(ts), max(ts)
             t_span = (t_max - t_min) or 1.0
-            pts_new = [((t - t_min) / t_span * 100.0, v) for t, v in pts]
+            pts_new = [(_round_edit((t - t_min) / t_span * 100.0), v) for t, v in pts]
             abs_start = t_min
             duration  = seg.get('end_time', self.end_time) - abs_start
             if duration <= 0:
@@ -2347,10 +2336,10 @@ class EnvelopeEditor:
             seg.clear()
             seg.update({
                 'type':      'loop',
-                'loop_dist': self._loop_dist,
+                'interp':    self._interp if self._interp != 'linear' else None,
+                'time_dist': build_time_dist(
+                    self._loop_dist, self._ratio, self._exponent),
                 'n_reps':    self._n_reps,
-                'ratio':     self._ratio,
-                'exponent':  self._exponent,
                 'abs_start': abs_start,
                 'duration':  duration,
                 'end_time':  abs_start + duration,
@@ -2360,11 +2349,13 @@ class EnvelopeEditor:
             abs_start = seg.get('abs_start', 0.0)
             duration  = seg.get('duration', 1.0)
             end_time  = seg.get('end_time', abs_start + duration)
-            pts_new = [(abs_start + t / 100.0 * duration, v) for t, v in pts]
+            pts_new = [(_round_edit(abs_start + t / 100.0 * duration), v)
+                       for t, v in pts]
             seg.clear()
             seg.update({
                 'type':     'breakpoints',
-                'interp':   self._interp,
+                'interp':   self._interp if self._interp in ('cubic', 'step')
+                            else 'linear',
                 'points':   pts_new,
                 'end_time': end_time,
             })
@@ -2374,6 +2365,8 @@ class EnvelopeEditor:
         self.fig.canvas.draw()
 
     def _on_interp_change(self, label: str):
+        if self._syncing:
+            return
         if not self._undoing:
             self._push_undo()
         self._interp = label.lower()
@@ -2381,6 +2374,8 @@ class EnvelopeEditor:
         self._update_preview()
 
     def _on_loop_dist_change(self, label: str):
+        if self._syncing:
+            return
         if not self._undoing:
             self._push_undo()
         self._loop_dist = self._LOOP_DIST_KEYS[label]
@@ -2397,6 +2392,8 @@ class EnvelopeEditor:
         self.fig.canvas.draw_idle()
 
     def _on_nreps_change(self, text: str):
+        if self._syncing:
+            return
         try:
             self._n_reps = max(1, int(text))
         except ValueError:
@@ -2416,6 +2413,8 @@ class EnvelopeEditor:
         self._update_preview()
 
     def _on_extra_change(self, text: str):
+        if self._syncing:
+            return
         try:
             val = float(text)
             if self._loop_dist == 'geometrico':
@@ -2449,7 +2448,7 @@ class EnvelopeEditor:
         """
         if not self._total_preview:
             self._save_current_segment()
-        segs = self._segments
+        segs = [*self._segments[:-1], self._written_segment(self._segments[-1])]
         if len(segs) == 1:
             seg = segs[0]
             pts = sort_points(seg['points'])
@@ -2466,16 +2465,7 @@ class EnvelopeEditor:
                 else:
                     return to_breakpoints(pts, end_time)
             else:  # loop
-                duration  = seg.get('duration', 1.0)
-                n_reps    = seg.get('n_reps', self._n_reps)
-                loop_dist = seg.get('loop_dist', self._loop_dist)
-                ratio     = seg.get('ratio', self._ratio)
-                exponent  = seg.get('exponent', self._exponent)
-                # Punti in [0, 100] % → converti in [0, duration] per il formatter
-                pts_abs = [(t / 100.0 * duration, v) for t, v in pts]
-                return to_compact_loop_full(
-                    pts_abs, duration, n_reps, loop_dist, ratio, exponent,
-                )
+                return to_loop(seg)
         # Più segmenti (o mix di tipi) → formato misto
         return to_misto_format(segs)
 
@@ -2485,70 +2475,28 @@ class EnvelopeEditor:
 
     def _get_curve_data(self, ts, vs):
         """
-        Restituisce (curve_ts, curve_vs, drawstyle) per la linea del canvas.
+        Restituisce (curve_ts, curve_vs) per la linea del canvas.
         In preview mode ritorna il loop completo; altrimenti il pattern singolo.
         """
-        import numpy as np
-
-        if len(ts) < 2:
-            return ts, vs, 'default'
-
         # ── Preview loop: espande il pattern in n_reps cicli ──────────────
-        if self._struttura == 'loop' and self._preview_mode:
+        if len(ts) >= 2 and self._struttura == 'loop' and self._preview_mode:
             return self._get_full_loop_data(ts, vs)
-
-        # ── Pattern singolo ───────────────────────────────────────────────
-        if self._struttura == 'loop':
-            use_cubic = self._loop_dist == 'cubic'
-            use_step  = False
-        else:
-            use_cubic = self._interp == 'cubic'
-            use_step  = self._interp == 'step'
-
-        if use_step:
-            return ts, vs, 'steps-post'
-        if use_cubic:
-            t_dense = np.linspace(ts[0], ts[-1], _CURVE_DENSITY)
-            v_dense = _pchip(np.array(ts, float), np.array(vs, float), t_dense)
-            return t_dense.tolist(), v_dense.tolist(), 'default'
-        return ts, vs, 'default'
+        return _curve(ts, vs, self._interp)
 
     def _get_full_loop_data(self, ts, vs):
         """
         Genera la curva del loop completo espandendo il pattern per n_reps cicli.
-        Misto mode: punti in % [0,100], si usa la duration reale del segmento e
-        si aggiunge l'offset abs_start per il tempo assoluto.
-        Puro: punti in [0, end_time], nessun offset.
+        I punti sono in % [0,100]: si usa la duration reale del segmento e si
+        aggiunge l'offset abs_start per il tempo assoluto.
         """
-        import numpy as np
-
         seg       = self._segments[self._active_seg]
         duration  = seg.get('duration', 1.0)
         abs_start = seg.get('abs_start', 0.0)
-        fracs     = [t / 100.0 for t in ts]   # punti in % [0, 100]
-
         rep_times = _compute_rep_times(
             duration, self._n_reps, self._loop_dist,
             self._ratio, self._exponent,
         )
-        use_cubic = self._loop_dist == 'cubic'
-
-        all_ts, all_vs = [], []
-        for t_start, t_end in rep_times:
-            rep_dur = t_end - t_start
-            rep_ts  = [abs_start + t_start + f * rep_dur for f in fracs]
-            rep_vs  = list(vs)
-
-            if use_cubic and len(rep_ts) >= 2:
-                t_dense = np.linspace(rep_ts[0], rep_ts[-1], _REP_PTS)
-                v_dense = _pchip(np.array(rep_ts, float), np.array(rep_vs, float), t_dense)
-                all_ts.extend(t_dense.tolist())
-                all_vs.extend(v_dense.tolist())
-            else:
-                all_ts.extend(rep_ts)
-                all_vs.extend(rep_vs)
-
-        return all_ts, all_vs, 'default'
+        return _loop_curve(list(zip(ts, vs)), rep_times, abs_start, self._interp)
 
     def _redraw(self):
         # Rimuovi linee verticali cicli precedenti
@@ -2563,7 +2511,6 @@ class EnvelopeEditor:
         if self._total_preview:
             all_ts, all_vs = self._get_total_preview_data()
             self.line.set_data(all_ts, all_vs)
-            self.line.set_drawstyle('default')
             self.scatter.set_visible(False)
             self.fig.canvas.draw_idle()
             return
@@ -2586,9 +2533,7 @@ class EnvelopeEditor:
                 self._rep_vlines.append(vl)
 
         # Curva
-        c_ts, c_vs, drawstyle = self._get_curve_data(ts, vs)
-        self.line.set_data(c_ts, c_vs)
-        self.line.set_drawstyle(drawstyle)
+        self.line.set_data(*self._get_curve_data(ts, vs))
 
         # Scatter: visibile in edit mode, nascosto in preview mode
         if self._struttura == 'loop' and self._preview_mode:
@@ -2638,16 +2583,11 @@ def main():
     parser.add_argument('--end_time',  type=float,  default=10.0, help='Tempo finale (s)')
     # Stato iniziale opzionale (usato quando si apre un envelope esistente)
     parser.add_argument('--points',    type=str,    default='',   help='JSON [[t,v],...]')
-    parser.add_argument('--struttura', type=str,    default='breakpoints')
     parser.add_argument('--interp',    type=str,    default='linear')
     parser.add_argument('--bp-group',  action='store_true', dest='bp_group',
                         help='Il valore aperto era un BP group [points, interp]')
-    parser.add_argument('--loop-dist', type=str,    default='base', dest='loop_dist')
-    parser.add_argument('--nreps',     type=int,    default=4)
-    parser.add_argument('--ratio',     type=float,  default=1.5)
-    parser.add_argument('--exponent',  type=float,  default=2.0)
     parser.add_argument('--segments',  type=str,    default='',
-                        help='JSON lista segmenti per formato misto')
+                        help='JSON lista segmenti (cicli compatti, misti)')
     parser.add_argument('--param',     type=str,    default='',
                         help='Nome parametro mostrato nel titolo finestra')
     args = parser.parse_args()
@@ -2659,9 +2599,7 @@ def main():
               file=sys.stderr)
         sys.exit(1)
 
-    import json
-
-    # Modalità misto: --segments ha la precedenza su --points
+    # --segments ha la precedenza su --points
     segments = None
     if args.segments:
         try:
@@ -2669,7 +2607,7 @@ def main():
         except Exception:
             pass
 
-    # Punti iniziali (usati solo in modalità non-misto)
+    # Punti iniziali (solo breakpoint)
     initial_points = None
     if not segments and args.points:
         try:
@@ -2681,12 +2619,7 @@ def main():
     editor = EnvelopeEditor(
         args.ymin, args.ymax, args.end_time,
         initial_points=initial_points,
-        struttura=args.struttura,
         interp=args.interp,
-        loop_dist=args.loop_dist,
-        n_reps=args.nreps,
-        ratio=args.ratio,
-        exponent=args.exponent,
         segments=segments,
         param_name=args.param,
         bp_group=args.bp_group,
