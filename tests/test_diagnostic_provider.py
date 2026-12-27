@@ -5549,6 +5549,7 @@ def _corpi_forma(y):
     return {
         'bp_group_un_punto': [[[[0, y]], 'linear'], [1.0, y]],
         'n_reps_zero': [pat, 1.0, 0],
+        'n_reps_oltre_il_tetto': [pat, 1.0, 100_001],
         'n_reps_booleano': [pat, 1.0, True],
         'end_time_booleano': [pat, True, 2],
         'x_oltre_cento': [[[0, y], [150, y]], 1.0, 2],
@@ -5649,6 +5650,17 @@ class TestFormaEnvelopeSottoOgniChiave:
                              'density')
         assert len(errs) == 1
         assert 'ripetizioni' in errs[0].message
+
+    def test_troppe_ripetizioni(self, shape_bridge):
+        """L'esempio della #85: il motore si ferma al caricamento."""
+        scritto = "    volume: [[[0, -20], [50, 0], [100, -20]], 10, {n}]\n"
+        provider = DiagnosticProvider(shape_bridge)
+        assert _shape_errors(provider, _stream_yaml(scritto.format(n=100_000)),
+                             'volume') == []
+        errs = _shape_errors(provider, _stream_yaml(scritto.format(n=100_001)),
+                             'volume')
+        assert len(errs) == 1
+        assert 'al più 100000' in errs[0].message
 
     @pytest.mark.parametrize('corpo', ['[1, 2, 3]', '[]', '{a: 1}'])
     def test_kwarg_che_non_e_un_envelope(self, shape_bridge, corpo):

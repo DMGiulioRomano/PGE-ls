@@ -16,7 +16,11 @@ from granular_ls.envelope_guards import (
     check_voice_kwarg,
     factory_reads,
 )
-from granular_ls.envelope_shapes import is_envelope_like, is_loop_block
+from granular_ls.envelope_shapes import (
+    COMPACT_REPS_MAX,
+    is_envelope_like,
+    is_loop_block,
+)
 from granular_ls.time_distributions import check_time_distribution
 
 PAT = [[0, 1], [100, 2]]
@@ -168,6 +172,40 @@ def test_guard_del_builder(body, where, value):
     issue = check_envelope_shape(body)
     assert issue.where == where
     assert issue.value == value
+
+
+class TestTettoDelleRipetizioni:
+    """`n_reps` e' al piu' `COMPACT_REPS_MAX` (PGE #324, PGE-ls #85)."""
+
+    def test_il_tetto_e_quello_del_motore(self):
+        assert COMPACT_REPS_MAX == 100_000
+
+    def test_al_tetto_e_valido(self):
+        assert check_envelope_shape([PAT, 1.0, 100_000]) is None
+
+    @pytest.mark.parametrize('body, path', [
+        ([PAT, 1.0, 100_001], (2,)),
+        ([[0, 1], [PAT, 1.0, 100_001]], (1, 2)),
+        ({'points': [PAT, 1.0, 100_001]}, ('points', 2)),
+    ], ids=['diretto', 'in_lista', 'dict'])
+    def test_subito_sopra_e_un_errore(self, body, path):
+        issue = check_envelope_shape(body)
+        assert (issue.where, issue.value, issue.path) == (
+            'compact.n_reps', 100_001, path)
+
+    def test_il_messaggio_dice_il_massimo_e_gli_zeri(self):
+        """Non e' quello di `n_reps: 0`: li' il numero e' troppo piccolo."""
+        sopra = check_envelope_shape([PAT, 1.0, 100_001]).hint
+        assert 'al più 100000' in sopra
+        assert 'zero di troppo' in sopra
+        assert '>= 1' not in sopra
+        sotto = check_envelope_shape([PAT, 1.0, 0]).hint
+        assert '>= 1' in sotto
+        assert '100000' not in sotto
+
+    def test_viene_prima_degli_altri_guard_del_ciclo(self):
+        """Nel motore cade prima di `end_time`, pattern e distribuzione."""
+        assert _where([[], 0, 100_001, None, 'banana']) == 'compact.n_reps'
 
 
 def test_la_coppia_che_trabocca_riporta_il_ciclo():

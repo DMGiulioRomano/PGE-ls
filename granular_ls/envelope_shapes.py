@@ -28,6 +28,12 @@ import re
 # EnvelopeBuilder.VALID_INTERP_TYPES in PGE).
 VALID_INTERP_TYPES = ('linear', 'cubic', 'step')
 
+# Le ripetizioni piu' numerose che un compatto puo' chiedere (mirror di
+# `COMPACT_REPS_MAX` in envelope_builder.py, PGE #324). Il motore costruisce
+# tutti i breakpoint al caricamento, e oltre si ferma prima di farlo. E' il solo
+# posto in cui il tetto e' scritto: chi lo controlla lo legge da qui.
+COMPACT_REPS_MAX = 100_000
+
 # Il pattern con cui il Generator riconosce un'espressione da valutare (mirror
 # di `Generator._eval_math_expressions` in PGE, src/pge/engine/generator.py).
 # La classe di caratteri e' la sua: se il motore allarga o restringe cio' che

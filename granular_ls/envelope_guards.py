@@ -26,11 +26,11 @@ percorre, e si ferma al primo problema come lui:
    compatto che l'envelope non legge (dentro un dict, o dopo il primo che lo
    dichiara) non si valida: corretto, resterebbe ignorato;
 3. **corpo vuoto** → `points`;
-4. **il builder** (`EnvelopeBuilder.parse`): compatto (`n_reps`, `end_time`
-   numero finito oltre l'istante in cui il blocco comincia, pattern non vuoto,
-   punti piatti con x e y numeri e x in [0, 100] non decrescente,
-   distribuzione temporale), BP group (interp, almeno 2 punti), elemento non
-   riconosciuto → `point`;
+4. **il builder** (`EnvelopeBuilder.parse`): compatto (`n_reps` da 1 a
+   `COMPACT_REPS_MAX`, `end_time` numero finito oltre l'istante in cui il
+   blocco comincia, pattern non vuoto, punti piatti con x e y numeri e x in
+   [0, 100] non decrescente, distribuzione temporale), BP group (interp,
+   almeno 2 punti), elemento non riconosciuto → `point`;
 5. **il tipo per punto** (`Envelope._parse_segments`): un `[t, v, type]` con
    un type fuori da `linear | cubic | step` → `point.type`. Qui il confronto e'
    alla lettera, come nel motore: `'Step'` per punto non rende.
@@ -64,6 +64,7 @@ from dataclasses import dataclass
 from typing import Any, Optional, Tuple
 
 from granular_ls.envelope_shapes import (
+    COMPACT_REPS_MAX,
     contains_math_expression,
     is_bp_group,
     is_bp_group_candidate,
@@ -175,6 +176,13 @@ N_REPS_HINT = (
     "il terzo elemento del formato compatto è il numero di ripetizioni del "
     "pattern: un intero >= 1 (`true` non è `1`). Con zero o meno cicli non "
     "c'è nessun breakpoint da generare."
+)
+
+N_REPS_MAX_HINT = (
+    "il terzo elemento del formato compatto è il numero di ripetizioni del "
+    f"pattern, e sono al più {COMPACT_REPS_MAX}: i breakpoint si costruiscono "
+    "tutti al caricamento, e oltre riempirebbero la memoria. Controlla che non "
+    "ci sia uno zero di troppo."
 )
 
 END_TIME_TYPE_HINT = (
@@ -511,6 +519,9 @@ def _check_compact(compact: list, tempo: '_Tempo', path: tuple,
 
     if not is_num(n_reps) or n_reps < 1:
         return ShapeIssue('compact.n_reps', n_reps, N_REPS_HINT,
+                          path + (_N_REPS,)), tempo
+    if n_reps > COMPACT_REPS_MAX:
+        return ShapeIssue('compact.n_reps', n_reps, N_REPS_MAX_HINT,
                           path + (_N_REPS,)), tempo
     if not is_num(end_time) or not math.isfinite(end_time):
         return ShapeIssue('compact.end_time', end_time, END_TIME_TYPE_HINT,
