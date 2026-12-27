@@ -1136,7 +1136,8 @@ def _is_editable_loop(item) -> bool:
     Un ciclo che il motore rifiuta (`n_reps` 0, percentuali fuori da [0, 100]
     o che tornano indietro) la GUI lo correggerebbe senza dirlo, e un punto
     [x%, y, type] lo perderebbe: li' non si apre, come per i BP group con
-    punti 3-tuple.
+    punti 3-tuple. Oltre il tetto di `n_reps` non si apre anche perche' la GUI
+    tiene una lista lunga quanto le ripetizioni, e riempirebbe la memoria (#85).
     """
     if not (is_loop_block(item) and compact_end_time_ok(item[1])
             and compact_n_reps_ok(item[2]) and item[0]):

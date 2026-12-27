@@ -302,7 +302,7 @@ def compact_end_time_ok(value) -> bool:
 
 
 def compact_n_reps_ok(value) -> bool:
-    """`n_reps`: numero vero >= 1.
+    """`n_reps`: numero vero da 1 a `COMPACT_REPS_MAX`.
 
     I bool vanno esclusi a mano, qui come nel motore: `is_loop_block` li lascia
     passare per sottoclasse di `int` (e deve farlo, vedi la sua docstring), e
@@ -310,7 +310,7 @@ def compact_n_reps_ok(value) -> bool:
     silenzio, mentre `false` vale `0` ed e' esattamente il caso che il guard
     esiste per prendere.
     """
-    return is_num(value) and value >= 1
+    return is_num(value) and 1 <= value <= COMPACT_REPS_MAX
 
 
 def pattern_x_in_range(x) -> bool:

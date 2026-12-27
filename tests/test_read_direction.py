@@ -221,6 +221,17 @@ class TestFormatoCompatto:
         # ciclo in silenzio.
         assert not accetta([[[0, 1], [50, -1]], 2.0, True])
 
+    def test_il_tetto_delle_ripetizioni(self):
+        # PGE #324: fino a 100 000 il ciclo si espande, oltre e' un errore, e
+        # il messaggio non e' quello di chi ne ha scritte troppo poche.
+        ciclo = [[0, 1], [50, -1]]
+        assert accetta([ciclo, 2.0, 100_000])
+        issue = check_read_direction([ciclo, 2.0, 100_001])
+        assert issue.value == 100_001
+        assert 'al più 100000' in issue.hint
+        assert '>= 1' not in issue.hint
+        assert '>= 1' in check_read_direction([ciclo, 2.0, 0]).hint
+
     @pytest.mark.parametrize('end_time', [0, -1.0])
     def test_end_time_non_positivo_rifiutato(self, end_time):
         assert not accetta([[[0, 1], [50, -1]], end_time, 2])

@@ -366,6 +366,8 @@ def test_aggiungere_un_segmento_dopo_un_ciclo(apri):
     "[[[0, 0, 'step'], [100, 1]], 10.0, 4]",       # tipo per-punto nel pattern
     '[[[0, 0], [100, 1]], 10.0, 4.5]',             # n_reps non intero
     '[[[0, 0], [100, 1]], 10.0, 0]',
+    '[[[0, 0], [100, 1]], 10.0, 100001]',          # oltre il tetto (#85)
+    '[[0, 0], [1, 1], [[[0, 0], [100, 1]], 10.0, 100001]]',
     '[[[0, 0], [100, 1]], -1, 4]',
     '[[[0, 0], [150, 1]], 10.0, 4]',               # percentuale fuori
     '[[[50, 0], [20, 1]], 10.0, 4]',               # che torna indietro
@@ -375,6 +377,12 @@ def test_non_si_apre(valore):
     """Aprirlo vorrebbe dire riscriverlo diverso: l'errore lo dice la
     diagnostica, sul testo com'e' scritto."""
     assert _dati(valore) is None
+
+
+def test_al_tetto_delle_ripetizioni_si_apre():
+    """100 000 il motore le accetta: solo oltre l'editor resta chiuso (#85)."""
+    dati = _dati('[[[0, 0], [100, 1]], 10.0, 100000]')
+    assert dati['segments'][0]['n_reps'] == 100_000
 
 
 # =============================================================================

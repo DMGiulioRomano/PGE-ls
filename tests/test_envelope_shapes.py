@@ -22,7 +22,11 @@ if str(_ROOT) not in sys.path:
 
 import pytest
 
-from granular_ls.envelope_shapes import envelope_y_paths, is_math_expression
+from granular_ls.envelope_shapes import (
+    compact_n_reps_ok,
+    envelope_y_paths,
+    is_math_expression,
+)
 
 
 class TestLeGrafieDelBuilder:
@@ -152,3 +156,11 @@ class TestFunzioniAPiuArgomenti:
     ])
     def test_riconosciuta(self, testo):
         assert is_math_expression(testo)
+
+
+@pytest.mark.parametrize('n_reps, ok', [
+    (0, False), (1, True), (100_000, True), (100_001, False), (True, False),
+])
+def test_compact_n_reps_ok(n_reps, ok):
+    """Da 1 a `COMPACT_REPS_MAX`: lo leggono `read_direction` e l'editor."""
+    assert compact_n_reps_ok(n_reps) is ok
