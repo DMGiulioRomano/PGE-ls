@@ -43,10 +43,10 @@ from typing import NamedTuple, Optional
 import pytest
 
 # Il commit del motore contro cui i patti della parita' sono scritti: il merge
-# di DMGiulioRomano/PythonGranularEngine#316, ramo main. Contro questo commit
+# di DMGiulioRomano/PythonGranularEngine#325, ramo main. Contro questo commit
 # nessuno dei patti salta per «al motore manca X» (misurato: gli unici skip
 # della parita' sono quelli senza numpy/soundfile).
-ENGINE_BASELINE = 'ace4ce8f27e683edf8657a7f205768a8e2470e49'
+ENGINE_BASELINE = '9be719da50c32fff02f98bff1ad879bb5b6031ae'
 
 REQUIRE_ENV = 'PGE_REQUIRE_PARITY'
 

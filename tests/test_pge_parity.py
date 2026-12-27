@@ -2924,6 +2924,47 @@ def test_envelope_shape_mirror_matches_engine(pge, body, time_mode, tmp_path,
         f"Drift su {body!r} ({time_mode}): motore {motore!r}, LS {ls!r}")
 
 
+# Il tetto delle ripetizioni (PGE #324, PGE-ls #85). Sta fuori dal corpus
+# perche' un motore piu' vecchio del tetto espande questi corpi, e li' il patto
+# deve saltare, non dare torto al mirror. Mai piu' di 100 001 ripetizioni verso
+# il motore: se il suo guard sparisse, la memoria la riempirebbe chi lancia i
+# test. Per questo i due numeri sono scritti, e non presi dalla costante.
+
+@pytest.fixture
+def tetto_motore(pge):
+    from granular_ls.schema_bridge import _import_pge_module
+
+    builder = _import_pge_module('envelopes.envelope_builder')
+    if not hasattr(builder, 'COMPACT_REPS_MAX'):
+        engine_lacks("engine senza COMPACT_REPS_MAX (PGE #324)")
+    return builder.COMPACT_REPS_MAX
+
+
+def test_il_tetto_delle_ripetizioni_e_quello_del_motore(tetto_motore):
+    from granular_ls.envelope_shapes import COMPACT_REPS_MAX
+
+    assert COMPACT_REPS_MAX == tetto_motore
+
+
+@pytest.mark.parametrize('n_reps, atteso', [
+    (100_000, None), (100_001, 'compact.n_reps')])
+@pytest.mark.parametrize('forma', ['diretta', 'in_lista', 'dict'])
+def test_il_bordo_del_tetto_coincide_col_motore(tetto_motore, forma, n_reps,
+                                                atteso, tmp_path,
+                                                monkeypatch):
+    from granular_ls.envelope_guards import check_envelope_shape
+    from granular_ls.read_direction import check_read_direction
+
+    compatto = [[[0, 1], [100, -1]], 2.0, n_reps]
+    body = {'diretta': compatto, 'in_lista': [[0, 1], compatto],
+            'dict': {'points': compatto}}[forma]
+    assert _engine_shape_where(body, 'absolute', tmp_path,
+                               monkeypatch) == atteso
+    issue = check_envelope_shape(body)
+    assert (None if issue is None else issue.where) == atteso
+    assert (check_read_direction(body) is None) == (atteso is None)
+
+
 @pytest.mark.parametrize('name', [
     'linear', 'cubic', 'step', 'Cubic', 'CUBIC', ' cubic ', '\tStep\n',
     'cubicc', '', '   ', None, 5, True, ['cubic'],
@@ -3202,6 +3243,7 @@ CHIAVI_FORMA_MOTORE = {
 CORPI_FORMA_MOTORE = {
     'bp_group_un_punto': [[[[0, 0]], 'linear'], [1.0, 0]],
     'n_reps_zero': [[[0, 0], [100, 0]], 1.0, 0],
+    'n_reps_oltre_il_tetto': [[[0, 0], [100, 0]], 1.0, 100_001],
     'n_reps_booleano': [[[0, 0], [100, 0]], 1.0, True],
     'end_time_booleano': [[[0, 0], [100, 0]], True, 2],
     'x_oltre_cento': [[[0, 0], [150, 0]], 1.0, 2],

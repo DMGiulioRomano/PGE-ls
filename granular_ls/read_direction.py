@@ -49,8 +49,9 @@ il motore.
 from dataclasses import dataclass
 from typing import Any, Optional, Tuple
 
-from granular_ls.envelope_guards import check_envelope_shape
+from granular_ls.envelope_guards import N_REPS_MAX_HINT, check_envelope_shape
 from granular_ls.envelope_shapes import (
+    COMPACT_REPS_MAX,
     compact_end_time_ok,
     compact_n_reps_ok,
     contains_math_expression,
@@ -386,7 +387,8 @@ def _check_compact(compact: list) -> Optional[ReadDirectionIssue]:
         return _issue(end_time, END_TIME_HINT)
 
     if not compact_n_reps_ok(n_reps):
-        return _issue(n_reps, REPS_ARITY_HINT)
+        troppe = n_reps > COMPACT_REPS_MAX
+        return _issue(n_reps, N_REPS_MAX_HINT if troppe else REPS_ARITY_HINT)
 
     if not pattern:
         return _issue(pattern, FORM_HINT)

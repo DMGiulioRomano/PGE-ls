@@ -20,6 +20,8 @@ import sys
 from decimal import Decimal
 from typing import List, Tuple
 
+from granular_ls.envelope_shapes import COMPACT_REPS_MAX
+
 Point = Tuple[float, float]   # (t, v)  —  t in [0, end_time], v in [y_min, y_max]
 
 
@@ -2408,9 +2410,14 @@ class EnvelopeEditor:
         if self._syncing:
             return
         try:
-            self._n_reps = max(1, int(text))
+            n_reps = max(1, int(text))
         except ValueError:
-            pass
+            n_reps = self._n_reps
+        # Oltre il tetto il motore rifiuta il file, e l'anteprima riempirebbe
+        # la memoria: resta l'ultimo buono, come per `end_time`.
+        if n_reps > COMPACT_REPS_MAX:
+            return
+        self._n_reps = n_reps
         if self._preview_mode:
             if self._struttura == 'loop':
                 seg = self._segments[self._active_seg]
