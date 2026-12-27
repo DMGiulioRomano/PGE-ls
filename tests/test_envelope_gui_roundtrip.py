@@ -337,6 +337,20 @@ def test_un_end_time_prima_dell_inizio_non_si_prende(apri):
     assert yaml.safe_load(apri(valore, gesto)) == yaml.safe_load(valore)
 
 
+def test_la_casella_n_reps_ha_il_tetto_del_motore(apri):
+    """Oltre 100 000 la casella tiene l'ultimo valore buono (#85): scritto nel
+    file il motore lo rifiuterebbe, e l'anteprima riempirebbe la memoria. Mai
+    piu' di 100 001 qui: se il controllo sparisse, la riempirebbe il test."""
+    assert yaml.safe_load(apri(
+        PIENO, lambda ed: ed.txt_nreps.set_val('100000'))) == _con(2, 100_000)
+
+    def gesto(ed):
+        ed.txt_nreps.set_val('7')
+        ed.txt_nreps.set_val('100001')
+
+    assert yaml.safe_load(apri(PIENO, gesto)) == _con(2, 7)
+
+
 def test_da_ciclo_a_breakpoint_i_tempi_sono_secondi(apri):
     salvato = yaml.safe_load(apri(
         f"[[0, -20], [2, -5], [{P}, 10.0, 4, 'step']]",
