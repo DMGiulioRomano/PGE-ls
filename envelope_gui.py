@@ -93,6 +93,17 @@ def to_dict_type(points: List[Point], end_time: float, interp_type: str) -> str:
     return f'{{type: {interp_type}, points: [{inner}]}}'
 
 
+def with_time_unit(text: str, time_unit: str) -> str:
+    """
+    Il valore serializzato, col `time_unit` che aveva nel file. E' una chiave
+    della forma dict: una lista ci entra sotto `points`.
+    """
+    if not time_unit:
+        return text
+    corpo = text[1:-1] if text.startswith('{') else f'points: {text}'
+    return f'{{{corpo}, time_unit: {time_unit}}}'
+
+
 def to_bp_group(points: List[Point], interp: str) -> str:
     """
     Converte in formato BP group (PGE #64): [[[t, v], ...], "interp"]
@@ -394,6 +405,7 @@ class EnvelopeEditor:
         segments: list = None,
         param_name: str = '',
         bp_group: bool = False,
+        time_unit: str = '',
     ):
         self.y_min           = y_min
         self.y_max           = y_max
@@ -401,6 +413,7 @@ class EnvelopeEditor:
         self._stream_end_time = end_time   # invariant: mai sovrascritto da _load_segment
         self._result         = ''
         self._param_name     = param_name
+        self._time_unit      = time_unit
         self._sel     = -1
 
         # Rubber-band Y-zoom state (Z+drag)
@@ -2440,6 +2453,10 @@ class EnvelopeEditor:
     # -------------------------------------------------------------------------
 
     def _compute_output(self) -> str:
+        """Il valore da scrivere nel file."""
+        return with_time_unit(self._format_segments(), self._time_unit)
+
+    def _format_segments(self) -> str:
         """
         Auto-detect sintassi di output:
           1 segmento BP   → breakpoints / dict (step/cubic)
@@ -2586,6 +2603,8 @@ def main():
     parser.add_argument('--interp',    type=str,    default='linear')
     parser.add_argument('--bp-group',  action='store_true', dest='bp_group',
                         help='Il valore aperto era un BP group [points, interp]')
+    parser.add_argument('--time-unit', type=str,    default='', dest='time_unit',
+                        help='time_unit della forma dict, riscritto com\'era')
     parser.add_argument('--segments',  type=str,    default='',
                         help='JSON lista segmenti (cicli compatti, misti)')
     parser.add_argument('--param',     type=str,    default='',
@@ -2623,6 +2642,7 @@ def main():
         segments=segments,
         param_name=args.param,
         bp_group=args.bp_group,
+        time_unit=args.time_unit,
     )
     result = editor.run()
     if result:

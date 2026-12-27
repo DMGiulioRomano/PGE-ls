@@ -1309,6 +1309,11 @@ def _parse_envelope_value(value_str: str) -> dict:
         # motore rifiuta resta com'e' scritto: lo accusa la diagnostica.
         tipo = val.get('type', 'linear')
         interp = canonical_interp(tipo) or str(tipo)   # 'linear' | 'cubic' | 'step'
+        # Un ciclo o un gruppo sotto `points` la GUI non lo sa riscrivere in un
+        # dict: li' non si apre.
+        if not (isinstance(val['points'], list)
+                and all(is_breakpoint(p) for p in val['points'])):
+            return None
         pts = [[float(t), float(v)] for t, v in val['points']]
         result = {
             'struttura': 'breakpoints',
@@ -1373,12 +1378,13 @@ def handle_get_envelope_at_cursor(ls: LanguageServer, args):
 
     args: [uri, line, character]
     Risposta:
-      {struttura, points, interp, bp_group, segments,
+      {struttura, points, interp, bp_group, segments, time_unit,
        y_min, y_max, end_time,
        replace_range: {line, start_char, end_char}}
       Un valore con cicli compatti sta in `segments` (uno solo per il ciclo
       diretto), uno di soli breakpoint in `points`. `end_time` e' la fine
-      dello stream, non quella del ciclo.
+      dello stream, non quella del ciclo. `time_unit` e' quello del dict, o
+      null: la GUI lo riscrive com'era.
     oppure null se il cursore non è su un envelope.
     """
     args      = list(args) if args else []
@@ -1449,6 +1455,7 @@ def handle_get_envelope_at_cursor(ls: LanguageServer, args):
         'segments':  envelope.get('segments', []),
         'interp':    envelope.get('interp', 'linear'),
         'bp_group':  envelope.get('bp_group', False),
+        'time_unit': param_time_unit,
         'y_min':       ctx['y_min'],
         'y_max':       ctx['y_max'],
         'end_time':    ctx['end_time'],

@@ -71,6 +71,8 @@ def _argomenti_del_client(dati: dict) -> list:
         args.append(f"--interp={dati['interp']}")
         if dati['bp_group']:
             args.append('--bp-group')
+    if dati['time_unit']:
+        args.append(f"--time-unit={dati['time_unit']}")
     return args
 
 
@@ -161,6 +163,33 @@ PIENO = ("[[[0, -20], [12.5, -5], [80, -12]], 10.0, 4, 'step', "
 @pytest.mark.parametrize('valore', FEDELI)
 def test_senza_modifiche_il_valore_non_cambia(apri, valore):
     assert yaml.safe_load(apri(valore)) == yaml.safe_load(valore)
+
+
+@pytest.mark.parametrize('valore', [
+    '{points: [[0, -20], [0.5, -5], [1, -12]], time_unit: normalized}',
+    '{type: cubic, points: [[0, -20], [0.85, -5], [1, -12]], '
+    'time_unit: normalized}',
+    '{points: [[0, -20], [3, -5], [30, -12]], time_unit: absolute}',
+])
+def test_l_unita_dei_tempi_resta_scritta(apri, valore):
+    """Senza `time_unit: normalized` gli stessi numeri sono secondi, e un
+    envelope lungo tutto lo stream finisce nel primo secondo."""
+    assert yaml.safe_load(apri(valore)) == yaml.safe_load(valore)
+
+
+def test_l_unita_resta_anche_cambiando_forma(apri):
+    salvato = yaml.safe_load(apri(
+        '{points: [[0, -20], [0.5, -5], [1, -12]], time_unit: normalized}',
+        lambda ed: ed._on_struttura_change('Loop')))
+    assert salvato == {'points': [[[0, -20], [50, -5], [100, -12]], 1.0, 4],
+                       'time_unit': 'normalized'}
+
+
+@pytest.mark.parametrize('punti', [
+    f'[{P}, 1.0, 6, linear, exponential]', '[[0, -20, step], [1, -5]]', 'null',
+])
+def test_un_dict_che_l_editor_non_sa_riscrivere_non_si_apre(punti):
+    assert _dati(f'{{points: {punti}, time_unit: normalized}}') is None
 
 
 @pytest.mark.parametrize('valore', [
@@ -358,7 +387,8 @@ def test_gli_argomenti_sono_quelli_del_client():
     corpo = js[js.index('async function openEnvelopeEditorForEditing'):]
     corpo = corpo[:corpo.index('runEnvelopeGui(')]
     qui = set()
-    for valore in (f'[{P}, 10.0, 4]', "[[[0, 0], [1, 1]], 'step']"):
+    for valore in (f'[{P}, 10.0, 4]', "[[[0, 0], [1, 1]], 'step']",
+                   '{points: [[0, 0], [1, 1]], time_unit: normalized}'):
         qui |= {a.split('=')[0] for a in _argomenti_del_client(_dati(valore))}
     assert set(re.findall(r'--[a-z_-]+', corpo)) == qui
 

@@ -367,6 +367,9 @@ async function activate(context) {
                 args.push('--bp-group');
             }
         }
+        if (envelopeData.time_unit) {
+            args.push(`--time-unit=${envelopeData.time_unit}`);
+        }
 
         let result;
         try {
