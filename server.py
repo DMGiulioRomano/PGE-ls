@@ -83,7 +83,16 @@ from granular_ls.providers.hover_provider import HoverProvider
 from granular_ls.providers.diagnostic_provider import DiagnosticProvider
 from granular_ls.envelope_snippets import build_envelope_n_points, draw_bounds
 from granular_ls.envelope_guards import canonical_interp
-from granular_ls.envelope_shapes import VALID_INTERP_TYPES, is_bp_group
+from granular_ls.envelope_shapes import (
+    VALID_INTERP_TYPES,
+    compact_end_time_ok,
+    compact_n_reps_ok,
+    is_bp_group,
+    is_breakpoint,
+    is_loop_block,
+    pattern_x_goes_forward,
+    pattern_x_in_range,
+)
 from granular_ls.loop_unit import LOOP_UNIT_SCOPE
 from granular_ls.stream_files import resolve_import_path, value_span
 
@@ -1120,60 +1129,51 @@ def handle_get_envelope_context(ls: LanguageServer, args):
     return _resolve_envelope_context(text, line, character)
 
 
-def _is_compact_loop(item) -> bool:
-    """True se item è una sezione loop compatta: [[[%,v],...], et, n, ...]"""
-    return (
-        isinstance(item, list) and len(item) >= 3
-        and isinstance(item[0], list) and len(item[0]) > 0
-        and isinstance(item[0][0], list)
-        and isinstance(item[1], (int, float))
-        and isinstance(item[2], (int, float))
-    )
+def _is_editable_loop(item) -> bool:
+    """
+    True se item e' un ciclo compatto che la GUI sa riscrivere com'era.
+
+    Un ciclo che il motore rifiuta (`n_reps` 0, percentuali fuori da [0, 100]
+    o che tornano indietro) la GUI lo correggerebbe senza dirlo, e un punto
+    [x%, y, type] lo perderebbe: li' non si apre, come per i BP group con
+    punti 3-tuple.
+    """
+    if not (is_loop_block(item) and compact_end_time_ok(item[1])
+            and compact_n_reps_ok(item[2]) and item[0]):
+        return False
+    precedente = None
+    for punto in item[0]:
+        if not (is_breakpoint(punto) and pattern_x_in_range(punto[0])
+                and pattern_x_goes_forward(punto[0], precedente)):
+            return False
+        precedente = punto[0]
+    return True
 
 
-def _parse_loop_segment(item, abs_start: float = 0.0) -> dict:
-    """Parsa un compact loop item in un segment dict (per formato misto)."""
-    pattern   = item[0]
-    end_time  = float(item[1])
-    n_reps    = int(item[2])
-    loop_dist = 'base'
-    ratio     = 1.5
-    exponent  = 2.0
+def _parse_loop_segment(item, abs_start: float = 0.0) -> Optional[dict]:
+    """
+    Parsa un ciclo compatto in un segment dict, o None se finisce prima di
+    cominciare.
 
-    if len(item) >= 4:
-        fourth = item[3]
-        if canonical_interp(fourth) == 'cubic':
-            loop_dist = 'cubic'
-        elif isinstance(fourth, str):
-            if len(item) >= 5:
-                timing = item[4]
-                if isinstance(timing, str):
-                    loop_dist = 'accelerando' if timing == 'exponential' else 'ritardando'
-                elif isinstance(timing, dict):
-                    t_type = timing.get('type')
-                    if t_type == 'geometric':
-                        loop_dist = 'geometrico'
-                        ratio = float(timing.get('ratio', 1.5))
-                    elif t_type == 'power':
-                        loop_dist = 'power'
-                        exponent = float(timing.get('exponent', 2.0))
-
-    # end_time è assoluto; abs_start è il tempo di inizio della sezione
-    duration = end_time - abs_start
-    if duration <= 0:
-        duration = end_time
-    pts = [[duration * float(pct) / 100.0, float(v)] for pct, v in pattern]
-
+    I punti restano in percentuale del ciclo, l'unita' in cui la GUI li tiene,
+    e `end_time` resta l'istante assoluto scritto nel file. I tre slot
+    opzionali viaggiano com'erano scritti — `None` se assenti — e l'unico che
+    cambia e' il nome del tipo, che diventa quello canonico (#72).
+    """
+    pattern, end_time, n_reps, interp, time_dist, wrap = (
+        list(item) + [None] * (6 - len(item)))
+    if end_time <= abs_start:
+        return None
     return {
         'type':      'loop',
-        'loop_dist': loop_dist,
+        'interp':    canonical_interp(interp) or interp,
+        'time_dist': time_dist,
+        'wrap':      wrap,
         'n_reps':    n_reps,
-        'ratio':     ratio,
-        'exponent':  exponent,
-        'duration':  duration,
         'abs_start': abs_start,
-        'end_time':  duration,   # usato dalla GUI come xlim del canvas
-        'points':    pts,
+        'duration':  end_time - abs_start,
+        'end_time':  end_time,
+        'points':    [[float(pct), float(v)] for pct, v in pattern],
     }
 
 
@@ -1222,7 +1222,7 @@ def _try_parse_mixed(val) -> list:
         if not isinstance(item, list):
             return None
 
-        if _is_compact_loop(item):
+        if _is_editable_loop(item):
             if bp_points:
                 abs_time = max(t for t, v in bp_points)
                 segments.append({
@@ -1234,8 +1234,10 @@ def _try_parse_mixed(val) -> list:
                 bp_points = []
 
             loop_seg = _parse_loop_segment(item, abs_start=abs_time)
+            if loop_seg is None:
+                return None
             segments.append(loop_seg)
-            abs_time = loop_seg['abs_start'] + loop_seg['duration']
+            abs_time = loop_seg['end_time']
 
         elif _is_bp_group_zone(item):
             if bp_points:
@@ -1287,11 +1289,7 @@ def _parse_envelope_value(value_str: str) -> dict:
     Formati supportati:
       [[t, v], ...]                             → breakpoints linear
       {type: cubic/step, points: [[t,v],...]}   → breakpoints cubic/step
-      [[[%, v], ...], et, n]                    → loop base
-      [[[%, v], ...], et, n, "cubic"]           → loop cubic
-      [[[%, v], ...], et, n, "linear", "exponential"|"logarithmic"]
-      [[[%, v], ...], et, n, "linear", {type: geometric, ratio: r}]
-      [[[%, v], ...], et, n, "linear", {type: power, exponent: e}]
+      [[[%, v], ...], et, n, interp?, time_dist?, wrap?]  → loop
       [[t,v],...,[[[%,v],...],et,n],...]        → misto (breakpoints + loop)
       [[[[%,v],...],et1,n1],[[[%,v],...],et2,n2]] → multi-loop
     """
@@ -1311,14 +1309,15 @@ def _parse_envelope_value(value_str: str) -> dict:
         # motore rifiuta resta com'e' scritto: lo accusa la diagnostica.
         tipo = val.get('type', 'linear')
         interp = canonical_interp(tipo) or str(tipo)   # 'linear' | 'cubic' | 'step'
+        # Un ciclo o un gruppo sotto `points` la GUI non lo sa riscrivere in un
+        # dict: li' non si apre.
+        if not (isinstance(val['points'], list)
+                and all(is_breakpoint(p) for p in val['points'])):
+            return None
         pts = [[float(t), float(v)] for t, v in val['points']]
         result = {
             'struttura': 'breakpoints',
             'interp': interp,
-            'loop_dist': 'base',
-            'n_reps': 4,
-            'ratio': 1.5,
-            'exponent': 2.0,
             'points': pts,
         }
         time_unit = val.get('time_unit')
@@ -1339,10 +1338,6 @@ def _parse_envelope_value(value_str: str) -> dict:
         return {
             'struttura': 'breakpoints',
             'interp': 'linear',
-            'loop_dist': 'base',
-            'n_reps': 4,
-            'ratio': 1.5,
-            'exponent': 2.0,
             'points': pts,
         }
 
@@ -1353,55 +1348,15 @@ def _parse_envelope_value(value_str: str) -> dict:
             'struttura': 'breakpoints',
             'interp':    seg['interp'],
             'bp_group':  True,
-            'loop_dist': 'base',
-            'n_reps':    4,
-            'ratio':     1.5,
-            'exponent':  2.0,
             'points':    seg['points'],
         }
 
     # ── Compact loop [[[%, v], ...], et, n, ...] ──────────────────────────
-    if (
-        isinstance(val[0], list) and len(val) >= 3
-        and isinstance(val[1], (int, float))
-        and isinstance(val[2], (int, float))
-    ):
-        pattern  = val[0]       # [[pct, v], ...]
-        end_time = float(val[1])
-        n_reps   = int(val[2])
-        loop_dist = 'base'
-        ratio     = 1.5
-        exponent  = 2.0
-
-        if len(val) >= 4:
-            fourth = val[3]
-            if canonical_interp(fourth) == 'cubic':
-                loop_dist = 'cubic'
-            elif isinstance(fourth, str):   # 'linear' (o altro interp)
-                if len(val) >= 5:
-                    timing = val[4]
-                    if isinstance(timing, str):
-                        loop_dist = 'accelerando' if timing == 'exponential' else 'ritardando'
-                    elif isinstance(timing, dict):
-                        t_type = timing.get('type')
-                        if t_type == 'geometric':
-                            loop_dist = 'geometrico'
-                            ratio = float(timing.get('ratio', 1.5))
-                        elif t_type == 'power':
-                            loop_dist = 'power'
-                            exponent = float(timing.get('exponent', 2.0))
-
-        # Converte percentuali → coordinate tempo
-        pts = [[end_time * float(pct) / 100.0, float(v)] for pct, v in pattern]
+    if _is_editable_loop(val):
         return {
             'struttura': 'loop',
-            'interp': 'linear',
-            'loop_dist': loop_dist,
-            'n_reps': n_reps,
-            'ratio': ratio,
-            'exponent': exponent,
-            'end_time': end_time,
-            'points': pts,
+            'segments':  [_parse_loop_segment(val)],
+            'points':    [],
         }
 
     # ── Misto / multi-loop ────────────────────────────────────────────────────
@@ -1411,11 +1366,6 @@ def _parse_envelope_value(value_str: str) -> dict:
             'struttura': 'misto',
             'segments':  mixed_segs,
             'points':    [],
-            'interp':    'linear',
-            'loop_dist': 'base',
-            'n_reps':    4,
-            'ratio':     1.5,
-            'exponent':  2.0,
         }
 
     return None
@@ -1428,9 +1378,13 @@ def handle_get_envelope_at_cursor(ls: LanguageServer, args):
 
     args: [uri, line, character]
     Risposta:
-      {points, struttura, interp, loop_dist, n_reps, ratio, exponent,
+      {struttura, points, interp, bp_group, segments, time_unit,
        y_min, y_max, end_time,
        replace_range: {line, start_char, end_char}}
+      Un valore con cicli compatti sta in `segments` (uno solo per il ciclo
+      diretto), uno di soli breakpoint in `points`. `end_time` e' la fine
+      dello stream, non quella del ciclo. `time_unit` e' quello del dict, o
+      null: la GUI lo riscrive com'era.
     oppure null se il cursore non è su un envelope.
     """
     args      = list(args) if args else []
@@ -1501,13 +1455,10 @@ def handle_get_envelope_at_cursor(ls: LanguageServer, args):
         'segments':  envelope.get('segments', []),
         'interp':    envelope.get('interp', 'linear'),
         'bp_group':  envelope.get('bp_group', False),
-        'loop_dist': envelope.get('loop_dist', 'base'),
-        'n_reps':    envelope.get('n_reps', 4),
-        'ratio':     envelope.get('ratio', 1.5),
-        'exponent':  envelope.get('exponent', 2.0),
+        'time_unit': param_time_unit,
         'y_min':       ctx['y_min'],
         'y_max':       ctx['y_max'],
-        'end_time':    envelope.get('end_time', ctx['end_time']),
+        'end_time':    ctx['end_time'],
         'param_name':  ctx['param_name'],
         'replace_range': replace_range,
     }

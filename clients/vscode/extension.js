@@ -355,10 +355,10 @@ async function activate(context) {
             `--ymin=${envelopeData.y_min}`,
             `--ymax=${envelopeData.y_max}`,
             `--end_time=${envelopeData.end_time}`,
-            `--struttura=${envelopeData.struttura}`,
             ...(envelopeData.param_name ? [`--param=${envelopeData.param_name}`] : []),
         ];
-        if (envelopeData.struttura === 'misto') {
+        // I cicli compatti (anche uno solo) viaggiano interi, slot per slot.
+        if (envelopeData.segments.length > 0) {
             args.push(`--segments=${JSON.stringify(envelopeData.segments)}`);
         } else {
             args.push(`--points=${JSON.stringify(envelopeData.points)}`);
@@ -366,10 +366,9 @@ async function activate(context) {
             if (envelopeData.bp_group) {
                 args.push('--bp-group');
             }
-            args.push(`--loop-dist=${envelopeData.loop_dist}`);
-            args.push(`--nreps=${envelopeData.n_reps}`);
-            args.push(`--ratio=${envelopeData.ratio}`);
-            args.push(`--exponent=${envelopeData.exponent}`);
+        }
+        if (envelopeData.time_unit) {
+            args.push(`--time-unit=${envelopeData.time_unit}`);
         }
 
         let result;

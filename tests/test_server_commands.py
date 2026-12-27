@@ -318,19 +318,21 @@ class TestParseEnvelopeValueTipoGlobale:
         result = srv._parse_envelope_value(
             f"[[[0, 0], [100, 1]], 2.0, 1, '{slot}']")
         assert result['struttura'] == 'loop'
-        assert result['loop_dist'] == 'cubic'
+        assert result['segments'][0]['interp'] == 'cubic'
 
     @pytest.mark.parametrize('slot', ['cubic', 'CUBIC', ' cubic '])
     def test_slot_del_compatto_in_un_misto(self, slot):
         result = srv._parse_envelope_value(
             f"[[0, 0], [1, 1], [[[0, 0], [100, 1]], 2.0, 1, '{slot}']]")
         assert result['struttura'] == 'misto'
-        assert [s.get('loop_dist') for s in result['segments']] == [None, 'cubic']
+        assert [s['interp'] for s in result['segments']] == ['linear', 'cubic']
 
-    def test_slot_lineare_tiene_la_distribuzione(self):
+    @pytest.mark.parametrize('slot', ['LINEAR', 'cubic', 'step'])
+    def test_il_tipo_non_tocca_la_distribuzione(self, slot):
         result = srv._parse_envelope_value(
-            "[[[0, 0], [100, 1]], 2.0, 4, 'LINEAR', 'exponential']")
-        assert result['loop_dist'] == 'accelerando'
+            f"[[[0, 0], [100, 1]], 2.0, 4, '{slot}', 'exponential']")
+        assert result['segments'][0]['interp'] == slot.lower()
+        assert result['segments'][0]['time_dist'] == 'exponential'
 
     def test_nome_che_il_motore_rifiuta_resta_com_e(self):
         """Lo accusa la diagnostica: l'editor non lo corregge."""
@@ -339,7 +341,7 @@ class TestParseEnvelopeValueTipoGlobale:
         assert result['interp'] == 'Cubicc'
         result = srv._parse_envelope_value(
             "[[[0, 0], [100, 1]], 2.0, 1, 'Cubicc']")
-        assert result['loop_dist'] == 'base'
+        assert result['segments'][0]['interp'] == 'Cubicc'
 
     def test_bp_group_resta_alla_lettera(self):
         """Il motore rifiuta `'Cubic'` in un BP group: la GUI non si apre."""

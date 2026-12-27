@@ -51,10 +51,11 @@ jobs:
         with:
           python-version: "3.11"
       # Solo le dipendenze del language server, pinnate come in requirements.txt.
-      # matplotlib / mcp-pyautogui-server servono alla GUI envelope, non ai test,
-      # e non vengono installati per tenere la CI veloce e affidabile.
+      # matplotlib c'e' perche' l'andata e ritorno dell'editor grafico
+      # (tests/test_envelope_gui_roundtrip.py, #83) senza di lui salta: gira con
+      # Agg, senza finestra. mcp-pyautogui-server non serve ai test.
       - name: install deps
-        run: pip install "pygls==1.3.1" "lsprotocol==2023.0.1" "PyYAML==6.0.3" "pytest==8.4.2"
+        run: pip install "pygls==1.3.1" "lsprotocol==2023.0.1" "PyYAML==6.0.3" "pytest==8.4.2" "matplotlib==3.9.4"
       # Se il motore non è stato clonato (secret assente), PGE_SRC punta a un
       # path inesistente e test_pge_parity.py skippa da solo. Se è stato
       # clonato, PGE_REQUIRE_PARITY=1 fa di ogni assenza un rosso: il motore
